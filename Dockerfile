@@ -2,8 +2,8 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json* ./
-# 容器内可按需指定镜像源：npm config set registry https://registry.npmmirror.com
-RUN npm install --no-audit --no-fund
+# 容器内默认使用题目环境约定的 npmmirror 源；如构建网络可直连官方源也可去掉 --registry
+RUN npm install --no-audit --no-fund --registry=https://registry.npmmirror.com
 COPY . .
 RUN npm run build
 

@@ -7,6 +7,7 @@ import { ForestSvg } from './components/ForestSvg';
 import { TreePanel } from './components/TreePanel';
 import { CoveragePanel } from './components/CoveragePanel';
 import { IoPanel } from './components/IoPanel';
+import { CompatPanel } from './components/CompatPanel';
 import { buildTreeExport } from './core/serialize';
 import { downloadJson } from './utils/download';
 
@@ -59,6 +60,7 @@ export default function App() {
           <GrammarPanel wb={wb} />
           <InputPanel wb={wb} />
           <IoPanel wb={wb} />
+          <CompatPanel wb={wb} />
         </div>
 
         <div className="column">

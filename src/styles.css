@@ -227,3 +227,25 @@ table.grid tr.active-row td:first-child { color: var(--accent-2); }
   .layout { grid-template-columns: 1fr; }
   .forest-wrap { height: 460px; }
 }
+
+/* ---- 文法兼容导出面板 ---- */
+.compat-radio { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.compat-radio input { margin: 0; }
+.compat-version-lines { display: flex; flex-direction: column; gap: 2px; color: var(--muted); word-break: break-all; }
+.compat-pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow: auto;
+}
+.compat-remap { margin-top: 6px; }
+.compat-remap .compat-pre { max-height: 360px; }

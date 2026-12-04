@@ -33,7 +33,7 @@ export function RunPanel({ wb }: { wb: Workbench }) {
         <button disabled={!stepping} onClick={wb.drainToEnd}>
           跑到结束
         </button>
-        <button className="danger" disabled={!running} onClick={wb.cancelRun}>
+        <button className="danger" disabled={!running} onClick={wb.cancelRun} data-testid="run-cancel-btn">
           取消
         </button>
         <button disabled={run.status === 'idle'} onClick={wb.discardRun}>
@@ -48,6 +48,8 @@ export function RunPanel({ wb }: { wb: Workbench }) {
           min={0}
           value={wb.budgetLimit}
           onChange={(e) => wb.setBudgetLimit(Math.max(0, Number(e.target.value) || 0))}
+          data-testid="run-budget-input"
+          aria-label="解析计算预算"
         />
         <span className="small muted">预算尽仅标记“未完成”，绝不等于拒绝</span>
       </div>

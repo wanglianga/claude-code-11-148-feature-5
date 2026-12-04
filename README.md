@@ -16,7 +16,8 @@
 - 允许**左递归、空串（ε）产生式与歧义**；
 - 输出**有限的带环共享推导森林**，而不是只取第一棵成功树冒充全部解释；
 - **空推导环**（如 `S → S`、`S → ε`）会产生无限多推导，森林保留可定位的环边，绝不递归展开至崩溃，也不谎称“唯一”；
-- 同一段输入的歧义前缀越长，同时驻留的候选越多，森林通过节点共享避免重复存储。
+- 同一段输入的歧义前缀越长，同时驻留的候选越多，森林通过节点共享避免重复存储；
+- **文法兼容导出**：把冻结的教学文法经“集合分析 → 死分支裁剪 → ε 消除 → 单位闭包消除 → 直接/间接左递归消除 → 可选共享尾部”保来源变换为消费器协议稿（无空右侧、无单位规则、左角图无环，空串由独立 `acceptsEmpty` 标志表达），产出带两份文法/阶段/标志/来源映射的 JSON 包，并用**随项目提供的零依赖只读消费器**先结构验证再解析、在长度 ≤6 的有限域上与原文法逐串对照、把新树回映为原规则树。详见第 6 节。
 
 ### 实现结构（自底向上区间闭包，二选一的后者）
 
@@ -90,6 +91,26 @@ npm run preview    # 本地预览生产包（端口 8080）
 无。应用不登录、不联网、不写除 IndexedDB 以外的任何存储，**没有测试账号/密码**。
 IndexedDB 数据库名 `grammar-forest-workbench`，仅在当前浏览器源下可见，可在浏览器开发者工具中清空。
 
+### 方式 C：兼容导出的独立消费器与重读校验（命令行）
+
+兼容包由界面“文法兼容导出”面板生成并下载（也可由测试/脚本调用 `src/core/compat` 生成）。
+消费器是**零依赖纯 ESM**（`src/consumer/consumer.mjs`，附 `consumer.d.mts` 类型），不导入工程模块、不执行包内任何脚本：
+
+```bash
+# 1) 先结构验证（无空右侧/无单位规则/左角图无环），退出码 0 通过、1 拒绝
+npm run consumer -- validate /path/to/compat-package.json
+
+# 2) 再解析：--start 指定公共起点，--string 给整串（空串用 --string ""，只看 acceptsEmpty）
+npm run consumer -- parse /path/to/compat-package.json --start C --string bx
+npm run consumer -- parse /path/to/compat-package.json --start A --string baa --json
+
+# 3) 从磁盘重读兼容包，从零跑结构双校验 + 长度≤6 有限域对照 + 新树回原树
+npm run compat:check -- /path/to/compat-package.json
+```
+
+> 沙箱内无 Docker 守护进程（`docker` CLI 亦不存在），故未实际构建镜像；
+> 已实际执行 `npm install`、`npm run build`（`tsc --noEmit && vite build`）、`npm test` 与上述 CLI 冒烟。
+
 ---
 
 ## 4. 界面与操作
@@ -137,9 +158,81 @@ IndexedDB 数据库名 `grammar-forest-workbench`，仅在当前浏览器源下�
 
 ---
 
-## 6. 本题要求的验证方式与实际验证结论
+## 6. 文法兼容导出（面向只读消费器）
 
-所有验证都在本仓库内自动执行（`npm test`，Vitest），共 **44 个测试，全部通过**；`npm run build` 类型检查与生产构建通过。
+教学文法可能含空产生式、单位链与直接/间接左递归，而目标消费器只接受“无空右侧、无单位规则、左角依赖图无自环/有向环”的规则。
+**改几个规则名不算兼容**：本特性用冻结的基础文法做一整套保来源变换，并让编辑者能从新推导树找回原规则来源。
+入口在左栏最下方“文法兼容导出”面板；所有转换代码在 `src/core/compat/`，独立消费器在 `src/consumer/`。
+
+### 6.1 消费端协议（强制）
+
+兼容包内 `result.grammar` 必须满足：
+
+1. 每条规则右侧非空——**不在规则里偷留空产生式**；
+2. 无单位规则（右侧恰为一个非终结符），即不存在单位链；
+3. 左角依赖图（规则 `A -> X …` 且首符号 `X` 为非终结符时加边 `A→X`）无自环、无有向环，即无直接/间接左递归；
+4. 原文法是否接受空串以每个公共起点的独立 `acceptsEmpty` 布尔写入清单（`result.acceptsEmpty` 与 `entries[].acceptsEmpty`），消费器读空串**只看此标志**。
+
+独立消费器 `src/consumer/consumer.mjs` 先跑 `validateConsumerGrammar`，不通过就拒绝解析；通过后用按跨度长度自底向上的 chart DP 取第一棵确定性有限树。
+应用侧 `src/core/compat/structure.ts` 有同协议的 TS 实现，变换阶段用它回滚不合格的共享候选；两套实现与测试互相印证。
+
+### 6.2 转换流水线（每阶段都有可检查的保持语言说明）
+
+`runTransform`（`src/core/compat/transform.ts`）按固定顺序执行，每个阶段在包内 `result.stages` 留下 `before/after` 计数与 `invariant` 说明：
+
+0. **冻结分析与裁剪**（`analysis.ts`）：计算 `nullable`（可空不动点）、自全部公共起点的 `reachable`、`productive`（可生成终串，空 RHS 视为可产出 ε）；剔除不可达或不生成任何终串的分支规则。可空 NT 另生成确定性最短 ε 见证树（`epsilonWitnesses`），供被删空位置回映填回。
+1. **ε 消除**：对每条规则枚举“删除若干可空 NT 出现”的全部非空子集变体；全删空的变体转为 `acceptsEmpty` 证据而不生成空规则；每个被删位置在映射中挂 `eps` 见证。**产生式来源组合逐变体保留**。
+2. **单位闭包消除**：构建单位图，从每个 NT 做确定性 BFS 取最短单位链，把每个非单位基规则组合到闭包内所有起点；单位环（如 `A↔B`）由最短简单链消解，环本身不产生终串，环上的终端基仍为每个环上符号生成组合规则；回映程序用原单位规则逐层包裹。
+3. **直接/间接左递归消除**：按原文法 NT 声明序做经典有序代入（先把更早符号的已消递归规则代入当前符号的左角，打破间接环），再把 `A→Aα | β` 规范改写为 `A→β`、`A→βT` 与 `T→α`、`T→αT`（多 α/β 逐条生成）；随后对 `α` 恰为单个 NT 产生的残留单位尾规则（如 Catalan `S→SS` 会得到 `T→S`）再做一轮**单位收缩内联**。回映用数据化表达式的 `hole/apply` 上下文把右递归链旋转回原左递归树。
+4. **共享尾部因式（仅 `shared-tail` 组织）**：把“同一 (左部, 公共前缀) 下相同的后缀备选集”跨前缀组提取为共享辅助 `U`（`L→pU` + `U→s_j`）；候选必须通过完整结构校验与预算检查才提交，否则整组回滚并记录跳过原因。
+
+**命名规格**（`naming.ts`）：用户给出的公共起点列表中的名字原样保留、每个都能单独调用；辅助名必须以用户给的合法前缀开头，候选名 `前缀+语义词干` 若与任一原文法名/公共起点/已生成辅助碰撞，就稳定追加 `_2/_3…`；两个不同原符号绝不会合并成一个辅助名，同稿同规格两次生成的包哈希一致。
+
+**预算与取消**：选项含 `maxRules / maxRhsSymbols / maxOps` 与取消令牌；任一阶段越界或收到取消即停止，返回 `incomplete`/`cancelled`，`unconvertedParts` 列出具体未转换形式与原因；**不允许只对样例串凑一个近似文法就标完整兼容**。UI 可取消并重新生成（取消恢复），全过程不触碰编辑器文稿。
+
+### 6.3 两种组织的实测形状（通用算法，非硬写示例）
+
+题例 `A→Aa|b`（语言 `b a*`）：在辅助前缀规格 `T` 下，流水线产出 4 规则、右侧共 6 符号、1 辅助（辅助名为 `TA`，即前缀+源符号词干；形状等价于题例 `A→b|bT、T→a|aT`），消费器验证 `b/ba/baaa` 接受、`a/ab/空串` 拒绝，`baa` 可回映为原 `A→Aa→Aa→b` 树。
+
+题例 `C→bx|by、D→cx|cy`（公共起点 `C,D`，终结符按标量展开）：
+
+| 组织 | 规则数 | 右侧符号总量 | 辅助名数 | 回映 |
+| --- | --- | --- | --- | --- |
+| `inline`（内联替代） | 4（`C→b x/b y`、`D→c x/c y`） | 8 | 0 | 每层直接对应原规则 |
+| `shared-tail`（共享尾部） | 4（`C→bU`、`D→cU`、`U→x/y`） | 6 | 1（`AuxTail`） | 需多一次 `U→x/y` 尾展开，经 `(根规则,尾规则)→来源成员` 链接回映 |
+
+程序对任意文法按上述通用阶段生成，示例只用于测试断言这些规模/结构性质；测试中另有两个共享桶生成 `AuxTail` 与稳定碰撞名 `AuxTail_2` 的用例。
+
+### 6.4 兼容 JSON 包与“重读从零验证”
+
+包标识 `grammar-forest-workbench/compat` v1（`src/core/compat/types.ts` 定义全部 DTO），包含：
+
+- **两份文法**：`source.grammar`（冻结原文法 DTO）+ `source.draft`（稿文）+ `source.draftFingerprint`/`draftVersion`；`result.grammar`（转换后消费器文法）；
+- **四套分别持版**：`transformSpec.version`（转换规格）、`namingSpec.specVersion`（命名/公共口规格）、`packageVersion`+`result.contentHash`（生成结果）、`verification.reportVersion`（验证报告）；
+- **阶段**：`result.stages`（每阶段计数与保持语言说明）；
+- **标志**：`result.acceptsEmpty` 与 `entries[]`（每个公共起点的 `acceptsEmpty/reachable/productive/ruleIds`）；
+- **映射**：`result.sourceMap`（原规则表、ε 见证树、每条新规则的 `RuleMap` 数据化程序/共享句柄、共享组链接）；
+- **指标与未转换部分**：`metrics`（规则数、右侧符号总量、辅助名数与名单、来源步骤数、裁剪数、分阶段计数）、`unconvertedParts`；
+- **验证报告**：`verification`（域、对照计数、不一致明细、回映明细、双结构校验、结论与边界声明）。
+
+读回时 `parseCompatPackage` 只校验格式，`verifyCompatPackage` 仅凭包内容重新编译冻结稿、跑双实现结构校验、重算指标/映射键、重跑有限对照与回映——不复用生成时的任何内存结果。
+**原文法稿一旦修改，当前编辑器指纹与包内指纹不符，面板立即显示“完整兼容资格已撤销”横幅**；旧包仍可作为冻结快照导入/下载/重读。
+
+### 6.5 来源映射：新树还原原规则有限树
+
+`src/core/compat/backmap.ts` 解释包内 `MapExpr` 小语言：`orig`（套用原规则并逐位填充）、`term/child`（终结符/第 i 个 NT 子树）、`hole/apply`（左递归上下文旋转）、`eps`（填 ε 见证树）；共享因式用 `shareRoot/shareTail` 句柄按 `(根规则 id, 尾规则 id)` 找回被替换的阶段规则程序。
+回映产物是 `OrigNodeDTO` 原规则树，执行器会：校验每条 `prod` 存在、左部一致、子位数与原 RHS 对齐、符号种类匹配，并核对**回映叶串等于输入串**；来源映射缺失（如包内删条目）一律显式失败，不会只返回新树。面板“新树→原规则树来源回映演示”可对任意接受串展示缩进原树、规则路径与累计来源步骤。
+
+### 6.6 有限对照的边界（不称一般等价）
+
+验证域默认为原文法出现的终结符小集合（超过 6 个按出现频次、码点确定性截断并注明）上**长度 0..6 的全部串**；对每个公共起点，用工程内 `ForestParser`（含 ε/环处理）作原文法预言机、用独立消费器解析新文法，逐串比对整串接受性；域内每个被新文法接受的非空串都取一棵消费树做回映+原树结构校验。
+实际执行结论见第 7 节；报告与面板都明确声明：**有限枚举只验证该域，不是一般语言等价证明**；阶段 `invariant` 文本记录的是各变换的语义保持论证。
+
+---
+
+## 7. 本题要求的验证方式与实际验证结论
+
+所有验证都在本仓库内自动执行（`npm test`，Vitest），当前共 **9 个测试文件、72 个测试，全部通过**；`npm run build` 类型检查与生产构建通过；兼容 CLI 与包重读脚本已实际冒烟。
 
 | 题目场景 | 验证位置 | 实际结论 |
 | --- | --- | --- |
@@ -154,13 +247,27 @@ IndexedDB 数据库名 `grammar-forest-workbench`，仅在当前浏览器源下�
 | 循环展开不崩溃 | 解析器设计 + 环测试 | 环边以带环森林保留，树计数/展开沿环边返回 0，无递归展开 |
 | 取消 / 刷新（预算） | `parser.test.ts` / DOM 测试 | 取消态 `cancelled` 且保留部分森林；预算尽态 `incomplete`，不出现拒绝结论 |
 | IndexedDB 保存/读取/级联删除/刷新后恢复 | `idb.test.ts` / DOM 测试 | 实验与运行留档可往返，bigint 复活，删除实验级联清理运行；DOM 中“保存留档→恢复”链路通过 |
-| React 界面真实联动 | `App.dom.test.tsx`（jsdom） | 点击“完整运行”后出现接受横幅、5 棵树、10 个 SVG 符号节点与 packed 节点；改输入出现过期横幅；单步事件增长；取消与预算态正确 |
+| React 界面真实联动 | `App.dom.test.tsx`（jsdom） | 点击“完整运行”后出现接受横幅、5 棵树、10 个 SVG 符号节点与 packed 节点；改输入出现过期横幅；单步事件增长；取消与预算态正确；兼容面板加入后预算/取消按钮按 testid 精确定位，无串扰 |
+| 兼容导出·题例 A→Aa\|b | `compat/compat.test.ts` | 产出 4 规则/6 右侧符号/1 辅助且消费器结构验证通过；`{a,b}` 长度≤6 共 127 串对照零不一致；`baa` 回映原左递归树并核叶串 |
+| 兼容导出·C/D 两组织 | `compat/compat.test.ts` + CLI 冒烟 | inline 4 规则/8 符号/0 辅助；shared-tail 4 规则/6 符号/1 辅助 `AuxTail`、4 条根×尾来源链接；`{b,c,x,y}` 长度≤6 共 5461 串/起点、双起点 10922 对照零不一致、4/4 回映成功；`npm run consumer` 与 `npm run compat:check` 实际跑通 |
+| 必覆盖：仅空串 | `compat/compat.test.ts` | `S→ε` 与 `S→A,A→ε` 两形态：`acceptsEmpty=true`、新文法无空规则，消费器仅经标志接受空串；ε 见证树正确 |
+| 必覆盖：空语言 | `compat/compat.test.ts` | `S→A,A→S` 无可生产分支，裁剪后新文法无规则、标志 false，域内（仅空串）原文法与新文法均拒绝 |
+| 必覆盖：互相单位循环 | `compat/compat.test.ts` | `A↔B` 加终端基展开为 A/B 各 2 条终端规则、0 辅助；`B→x` 回映根为单位规则 `#ub` 包裹 `#ax`；域对照与 4 棵回映全成功 |
+| 必覆盖：间接左递归 | `compat/compat.test.ts` | `A→Ba\|x, B→Ab\|y` 有序代入后左角图无环；长度≤5 域对照零不一致；`xba` 回映链正确且原文法预言机确认接受 |
+| 必覆盖：重名辅助 | `compat/compat.test.ts` | 前缀 `T` 且原 NT 已有候选名 `TA` 时稳定生成 `TA_2`，原 `TA→z` 规则与来源保留、两符号不合并；双共享桶生成 `AuxTail/AuxTail_2` 且两次生成哈希一致 |
+| 必覆盖：取消恢复 / 预算 | `compat/compat.test.ts` | 预取消令牌与中途翻转令牌均被识别为 cancelled；无令牌重跑 complete；`maxRules=2` 时返回 incomplete 并列出预算未转换部分，包不标完整、无验证报告 |
+| 来源缺失防护 | `compat/compat.test.ts` | 删除包内某新规则映射后回映显式报“来源映射缺少”，不返回新树 |
+| 独立消费器协议 | `consumer/consumer.test.ts` | 空右侧/单位规则/直接自环/间接环/未声明 NT 全部被拒；`acceptsEmpty` 标志语义、chart 解析 `baaa` 叶串、`consumePackage` 包形态均通过 |
+| 交付 CLI 端到端 | `compat/cli.test.ts` | 测试内生成包到临时目录，`node scripts/consumer-cli.mjs validate/parse` 退出码 0/0/2 符合预期；`tsx scripts/compat-check.ts` 从磁盘重读输出 `pass-domain-limited` 与 `127` 域计数 |
+| 兼容面板浏览器交互 | `components/CompatPanel.dom.test.tsx` | jsdom 中一键生成默认 Catalan 稿兼容包，出现 `pass-domain-limited` 与“独立消费器结构 通过”；生成前后文法编辑器内容不变；改稿后出现资格撤销横幅 |
 
-手动复核建议：`npm run dev` 后载入内置示例“空串与空推导环 S→S|ε”，输入留空，完整运行即可在 SVG 中看到红色虚环边。
+手动复核建议：
+- `npm run dev` 后载入内置示例“空串与空推导环 S→S|ε”，输入留空，完整运行即可在 SVG 中看到红色虚环边。
+- 在左栏“文法兼容导出”中可直接用默认 Catalan 稿点“生成兼容导出”，查看指标、阶段说明、有限域报告与单串回映；或把题例 `NT: A / START: A / A -> A "a" / A -> "b"` 粘进文法稿，前缀填 `T`，生成后用 `npm run consumer -- parse <下载的包> --start A --string baa` 复核。
 
 ---
 
-## 7. 目录结构
+## 8. 目录结构
 
 ```
 src/
@@ -172,9 +279,29 @@ src/
     layout.ts        # 森林确定性二维布局（供 SVG 渲染）
     pipeline.ts      # 编译/分词/解析串联与单步句柄
     serialize.ts     # 工程/树 JSON、bigint 安全编解码、指纹、读回重算
-    types.ts         # 全部核心类型
+    types.ts         # 工作台核心类型
+    compat/          # 文法兼容导出：
+      types.ts       #   兼容包/MapExpr/报告等 DTO 协议
+      versions.ts    #   四套持版常量与默认预算
+      analysis.ts    #   nullable/reachable/productive + ε 见证树
+      naming.ts      #   稳定辅助名（前缀+碰撞稳定新名）、文法稿渲染
+      structure.ts   #   消费协议结构校验（TS 实现，供变换回滚）
+      transform.ts   #   裁剪/ε/单位/左递归/单位收缩/共享尾部流水线
+      backmap.ts     #   MapExpr 解释器：新树→原规则树 + 叶串/结构核验
+      verify.ts      #   有限域枚举对照、全域回映、包重读从零验证
+      package.ts     #   兼容包装配/格式读回
+      report-md.ts   #   Markdown 验证报告
+      *.test.ts      #   15 个转换/场景/包测试 + cli.test.ts CLI 端到端
+  consumer/
+    consumer.mjs     # 独立只读消费器（零依赖 ESM：结构验证 + chart 解析 + acceptsEmpty）
+    consumer.d.mts   # 消费器类型声明
+    consumer.test.ts # 消费器协议 9 个测试
   db/idb.ts          # IndexedDB 实验与运行留档
   state/useWorkbench.ts  # 四套版本化状态、失效与防回填、单步/取消/预算
-  components/        # Grammar/Input/Run/ForestSvg/Tree/Coverage/Io 面板
+  components/        # Grammar/Input/Run/ForestSvg/Tree/Coverage/Io/Compat 面板
   App.tsx, main.tsx, styles.css
+scripts/
+  consumer-cli.mjs   # 独立消费器 CLI（validate/parse，纯 Node 运行）
+  compat-check.ts    # 兼容包磁盘重读校验 CLI（tsx 运行）
+Dockerfile / docker-compose.yml / nginx.conf  # 多阶段构建 + nginx 静态承载（一键启动 8080）
 ```

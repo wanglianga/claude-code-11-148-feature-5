@@ -86,14 +86,15 @@ describe('工作台浏览器内交互', () => {
     const afterEvents = el.querySelectorAll('.event-log .ev').length;
     expect(afterEvents).toBeGreaterThanOrEqual(beforeEvents);
 
-    // 4. 取消
+    // 4. 取消（精确定位解析运行面板的取消按钮；兼容导出面板也有“取消”按钮）
     await act(async () => {
-      getButton('取消')!.click();
+      (el.querySelector('[data-testid="run-cancel-btn"]') as HTMLButtonElement).click();
     });
     expect(text()).toContain('已取消');
 
-    // 5. 预算用尽只称未完成：设小预算再完整运行
-    const budget = el.querySelector('input[type="number"]') as HTMLInputElement;
+    // 5. 预算用尽只称未完成：设小预算再完整运行（精确定位解析预算框，
+    //    兼容导出面板也有数字输入框，不能再用 input[type=number] 取第一个）
+    const budget = el.querySelector('[data-testid="run-budget-input"]') as HTMLInputElement;
     await act(async () => {
       setInput(budget, '2');
     });
